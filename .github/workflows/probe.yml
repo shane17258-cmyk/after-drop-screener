@@ -1,0 +1,64 @@
+name: 資料來源連線測試
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - name: Probe sources
+        run: |
+          python - <<'PY'
+          import requests, json, urllib.parse, datetime, sys
+          sys.stdout.reconfigure(encoding="utf-8")
+          UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+          print("UTC now", datetime.datetime.now(datetime.timezone.utc).isoformat())
+          def show(label, r):
+              print(label, r.status_code, len(r.content), r.headers.get("content-type"), repr(r.text[:140]))
+          url = "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance"
+          for label, hdrs in [
+            ("plain", {"User-Agent": UA, "Accept": "application/json,text/plain,*/*"}),
+            ("full", {"User-Agent": UA, "Accept": "application/json,text/plain,*/*", "Referer": "https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex", "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8", "Origin": "https://www.wantgoo.com"}),
+            ("mobile", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", "Accept": "application/json"}),
+          ]:
+              try: show("wantgoo-"+label, requests.get(url, headers=hdrs, timeout=30))
+              except Exception as e: print("wantgoo-"+label, "ERR", e)
+          s = requests.Session(); s.headers.update({"User-Agent": UA, "Accept": "application/json,text/plain,*/*"})
+          try:
+              p = s.get("https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex", timeout=30)
+              show("wantgoo-page", p)
+              show("wantgoo-api-cookies", s.get(url, timeout=30))
+          except Exception as e: print("wantgoo-cookie ERR", e)
+          enc = urllib.parse.quote(url, safe="")
+          for label, u in [("jina","https://r.jina.ai/"+url), ("allorigins","https://api.allorigins.win/raw?url="+enc), ("corsproxy","https://corsproxy.io/?"+enc)]:
+              try: show(label, requests.get(u, timeout=45))
+              except Exception as e: print(label, "ERR", e)
+          for label, u in [
+            ("q1-period","https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?period1=1766102400&period2=1766534400&interval=1d"),
+            ("q2-period","https://query2.finance.yahoo.com/v8/finance/chart/%5ETWII?period1=1766102400&period2=1766534400&interval=1d"),
+            ("q1-range","https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?range=1mo&interval=1d"),
+          ]:
+              try:
+                  r = requests.get(u, headers={"User-Agent": UA, "Accept":"application/json"}, timeout=30)
+                  print(label, r.status_code, len(r.content), repr(r.text[:100]))
+                  j = r.json(); res = j["chart"]["result"][0]; ts = res.get("timestamp", [])
+                  print(label, "last_ts", ts[-3:] if ts else None)
+              except Exception as e: print(label, "ERR", e)
+          for label, u in [
+            ("twse-ind-1221","https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261221&type=IND&response=json"),
+            ("twse-all-1221","https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261221&type=ALL&response=json"),
+          ]:
+              try:
+                  r = requests.get(u, headers={"User-Agent": UA, "Accept":"application/json"}, timeout=45)
+                  print(label, r.status_code, len(r.content), repr(r.text[:100]))
+                  j=r.json(); print(label, "tables", len(j.get("tables",[])), "stat", j.get("stat"))
+                  for t in j.get("tables", [])[:3]:
+                      print("  ", t.get("title"), "fields", (t.get("fields") or [])[:5], "rows", len(t.get("data") or []))
+              except Exception as e: print(label, "ERR", e)
+          PY
