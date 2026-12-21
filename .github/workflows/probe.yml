@@ -12,53 +12,64 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install requests
-      - name: Probe sources
+      - name: Probe sources v2
         run: |
           python - <<'PY'
-          import requests, json, urllib.parse, datetime, sys
+          import requests, json, sys, datetime, re
           sys.stdout.reconfigure(encoding="utf-8")
           UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-          print("UTC now", datetime.datetime.now(datetime.timezone.utc).isoformat())
-          def show(label, r):
-              print(label, r.status_code, len(r.content), r.headers.get("content-type"), repr(r.text[:140]))
-          url = "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance"
-          for label, hdrs in [
-            ("plain", {"User-Agent": UA, "Accept": "application/json,text/plain,*/*"}),
-            ("full", {"User-Agent": UA, "Accept": "application/json,text/plain,*/*", "Referer": "https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex", "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8", "Origin": "https://www.wantgoo.com"}),
-            ("mobile", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", "Accept": "application/json"}),
-          ]:
-              try: show("wantgoo-"+label, requests.get(url, headers=hdrs, timeout=30))
-              except Exception as e: print("wantgoo-"+label, "ERR", e)
-          s = requests.Session(); s.headers.update({"User-Agent": UA, "Accept": "application/json,text/plain,*/*"})
+          def d(ts):
+              return datetime.datetime.fromtimestamp(ts, datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+          p1 = int(datetime.datetime(2026, 3, 5, tzinfo=datetime.timezone.utc).timestamp())
+          p2 = int(datetime.datetime(2026, 12, 24, tzinfo=datetime.timezone.utc).timestamp())
+          print("p1,p2", p1, p2)
+          urls = [
+            ("period", f"https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?period1={p1}&period2={p2}&interval=1d"),
+            ("range1y", "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?range=1y&interval=1d"),
+            ("range6mo", "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?range=6mo&interval=1d"),
+            ("q2-period", f"https://query2.finance.yahoo.com/v8/finance/chart/%5ETWII?period1={p1}&period2={p2}&interval=1d"),
+          ]
+          for label, u in urls:
+              try:
+                  r = requests.get(u, headers={"User-Agent": UA, "Accept": "application/json"}, timeout=30)
+                  res = r.json()["chart"]["result"][0]; ts = res.get("timestamp", []); q = res["indicators"]["quote"][0]
+                  rows = [(d(t), q["close"][i]) for i, t in enumerate(ts) if q["close"][i] is not None]
+                  print(label, r.status_code, "n=", len(rows), "last=", rows[-3:])
+              except Exception as e:
+                  print(label, "ERR", repr(e)[:150])
+          # jina wantgoo
+          wurl = "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance"
           try:
-              p = s.get("https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex", timeout=30)
-              show("wantgoo-page", p)
-              show("wantgoo-api-cookies", s.get(url, timeout=30))
-          except Exception as e: print("wantgoo-cookie ERR", e)
-          enc = urllib.parse.quote(url, safe="")
-          for label, u in [("jina","https://r.jina.ai/"+url), ("allorigins","https://api.allorigins.win/raw?url="+enc), ("corsproxy","https://corsproxy.io/?"+enc)]:
-              try: show(label, requests.get(u, timeout=45))
-              except Exception as e: print(label, "ERR", e)
-          for label, u in [
-            ("q1-period","https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?period1=1766102400&period2=1766534400&interval=1d"),
-            ("q2-period","https://query2.finance.yahoo.com/v8/finance/chart/%5ETWII?period1=1766102400&period2=1766534400&interval=1d"),
-            ("q1-range","https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?range=1mo&interval=1d"),
-          ]:
+              r = requests.get("https://r.jina.ai/" + wurl, headers={"X-No-Cache": "true", "Accept": "text/plain"}, timeout=60)
+              t = r.text
+              print("jina", r.status_code, len(t), "head=", repr(t[:160]))
+              a = t.find("["); b = t.rfind("]")
+              print("jina brackets", a, b)
+              if a >= 0 and b > a:
+                  data = json.loads(t[a:b+1])
+                  print("jina rows", len(data), "first", data[0], "last", data[-1])
+          except Exception as e:
+              print("jina ERR", repr(e)[:200])
+          # raw Jina endpoint returning JSON?
+          try:
+              r = requests.get("https://r.jina.ai/" + wurl, headers={"X-No-Cache": "true", "Accept": "application/json"}, timeout=60)
+              print("jina-json", r.status_code, len(r.content), repr(r.text[:160]))
+          except Exception as e:
+              print("jina-json ERR", repr(e)[:200])
+          # TWSE IND parse
+          for ymd in ("20261221", "20261222"):
               try:
-                  r = requests.get(u, headers={"User-Agent": UA, "Accept":"application/json"}, timeout=30)
-                  print(label, r.status_code, len(r.content), repr(r.text[:100]))
-                  j = r.json(); res = j["chart"]["result"][0]; ts = res.get("timestamp", [])
-                  print(label, "last_ts", ts[-3:] if ts else None)
-              except Exception as e: print(label, "ERR", e)
-          for label, u in [
-            ("twse-ind-1221","https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261221&type=IND&response=json"),
-            ("twse-all-1221","https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=20261221&type=ALL&response=json"),
-          ]:
-              try:
-                  r = requests.get(u, headers={"User-Agent": UA, "Accept":"application/json"}, timeout=45)
-                  print(label, r.status_code, len(r.content), repr(r.text[:100]))
-                  j=r.json(); print(label, "tables", len(j.get("tables",[])), "stat", j.get("stat"))
-                  for t in j.get("tables", [])[:3]:
-                      print("  ", t.get("title"), "fields", (t.get("fields") or [])[:5], "rows", len(t.get("data") or []))
-              except Exception as e: print(label, "ERR", e)
+                  u = f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=IND&response=json"
+                  r = requests.get(u, headers={"User-Agent": UA, "Accept": "application/json"}, timeout=45)
+                  j = r.json()
+                  found = None
+                  for tb in j.get("tables") or []:
+                      f = tb.get("fields") or []
+                      if "指數" in f and "收盤指數" in f:
+                          for row in tb.get("data") or []:
+                              if "發行量加權股價指數" in str(row[0]):
+                                  found = row[:5]
+                  print("twse", ymd, r.status_code, "stat=", j.get("stat"), "tables=", len(j.get("tables") or []), "taiex=", found)
+              except Exception as e:
+                  print("twse", ymd, "ERR", repr(e)[:200])
           PY
