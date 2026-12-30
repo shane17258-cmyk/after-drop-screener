@@ -14,21 +14,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Test access routes from GitHub runner
+      - name: Test advanced access routes from GitHub runner
         run: |
-          pip install -q requests curl_cffi
+          pip install -q requests curl_cffi playwright
+          which google-chrome || which google-chrome-stable || which chromium || which chromium-browser || true
+          google-chrome --version || google-chrome-stable --version || true
           python - <<'PY'
           # -*- coding: utf-8 -*-
-          import sys, json, subprocess, requests
+          import sys, json, time, requests, urllib.parse
           sys.stdout.reconfigure(encoding="utf-8")
           TARGET = "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance"
           PAGE = "https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex"
+          TR = "https://www-wantgoo-com.translate.goog/stock/-ETFA/margin-trading/historical-lending-balance?_x_tr_sl=zh-TW&_x_tr_tl=en&_x_tr_hl=en"
           UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
-          def show(label, status, body, headers=None):
-              info = ""
-              if headers is not None:
-                  info = f" server={headers.get('server')} cf-ray={headers.get('cf-ray')} mitigated={headers.get('cf-mitigated')} ctype={headers.get('content-type')}"
+          def summarize(label, status, body):
               valid = ""
               try:
                   j = json.loads(body)
@@ -36,56 +36,77 @@ jobs:
                       valid = f" VALID n={len(j)} first={j[0].get('date')} bal={j[0].get('lendingBalance')} ratio={j[0].get('marginRatio')}"
               except Exception:
                   pass
-              print(f"[{label}] status={status} len={len(body)}{info}{valid} body={body[:140]!r}")
+              print(f"[{label}] status={status} len={len(body)}{valid} body={body[:160]!r}")
 
-          # 1. plain requests
-          try:
-              r = requests.get(TARGET, headers={"User-Agent": UA, "Accept": "application/json"}, timeout=30)
-              show("requests-plain", r.status_code, r.text, r.headers)
-          except Exception as e:
-              print("[requests-plain] ERR", e)
-
-          # 2. requests with homepage cookies + referer
-          try:
-              s = requests.Session()
-              s.headers.update({"User-Agent": UA, "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"})
-              rh = s.get(PAGE, timeout=30)
-              print("[requests-home] status", rh.status_code, "len", len(rh.text), "cookies", list(s.cookies.keys()), "server", rh.headers.get("server"), "cf-ray", rh.headers.get("cf-ray"))
-              r = s.get(TARGET, headers={"Accept": "application/json", "Referer": PAGE, "X-Requested-With": "XMLHttpRequest"}, timeout=30)
-              show("requests-home-cookie", r.status_code, r.text, r.headers)
-          except Exception as e:
-              print("[requests-home-cookie] ERR", e)
-
-          # 3. system curl
-          for label, extra in [("curl-plain", []), ("curl-browser", ["-H", "Accept: application/json", "-H", "Referer: " + PAGE, "-H", "Accept-Language: zh-TW,zh;q=0.9", "--compressed"])]:
-              p = subprocess.run(["curl", "-sS", "-m", "40", "-A", UA, *extra, "-w", "\n%{http_code}", TARGET], capture_output=True, text=True)
-              if p.returncode == 0 and "\n" in p.stdout:
-                  body, code = p.stdout.rsplit("\n", 1)
-                  show(label, code, body)
-              else:
-                  print(f"[{label}] ERR rc={p.returncode} {p.stderr[:200]!r}")
-
-          # 4. curl_cffi impersonations
+          # A. translate.goog with curl_cffi browser impersonation
           try:
               from curl_cffi import requests as creq
               for imp in ["chrome", "chrome124", "safari17_0"]:
                   try:
-                      r = creq.get(TARGET, impersonate=imp, timeout=40, headers={"Accept": "application/json"})
-                      show(f"curl_cffi-{imp}", r.status_code, r.text, r.headers)
+                      r = creq.get(TR, impersonate=imp, timeout=40)
+                      summarize(f"translate-cffi-{imp}", r.status_code, r.text)
                   except Exception as e:
-                      print(f"[curl_cffi-{imp}] ERR {str(e)[:200]}")
+                      print(f"[translate-cffi-{imp}] ERR {str(e)[:200]}")
           except Exception as e:
-              print("[curl_cffi] import ERR", e)
+              print("[curl_cffi] ERR", e)
 
-          # 5. Google translate proxy with extra headers
-          TR = "https://www-wantgoo-com.translate.goog/stock/-ETFA/margin-trading/historical-lending-balance?_x_tr_sl=zh-TW&_x_tr_tl=en&_x_tr_hl=en"
-          for label, hdrs in [
-              ("translate-basic", {"User-Agent": UA}),
-              ("translate-referer", {"User-Agent": UA, "Accept-Language": "zh-TW,zh;q=0.9", "Referer": "https://translate.google.com/"}),
-          ]:
+          # B. translate.google.com page
+          try:
+              gu = "https://translate.google.com/translate?sl=zh-TW&tl=en&u=" + urllib.parse.quote(TARGET, safe="")
+              r = requests.get(gu, headers={"User-Agent": UA}, timeout=40)
+              summarize("translate-google-page", r.status_code, r.text)
+              r = creq.get(gu, impersonate="chrome", timeout=40)
+              summarize("translate-google-page-cffi", r.status_code, r.text)
+          except Exception as e:
+              print("[translate-google-page] ERR", str(e)[:200])
+
+          # C. public relay services from Actions
+          ENC = urllib.parse.quote(TARGET, safe="")
+          relays = {
+              "corsfix": (f"https://proxy.corsfix.com/?{TARGET}", {"Origin": "https://example.com"}),
+              "allorigins_raw": (f"https://api.allorigins.win/raw?url={ENC}", {}),
+              "allorigins_get": (f"https://api.allorigins.win/get?url={ENC}", {}),
+              "codetabs": (f"https://api.codetabs.com/v1/proxy/?quest={ENC}", {}),
+              "corsproxy_org": (f"https://corsproxy.org/?{ENC}", {}),
+              "cors_eu_org": (f"https://cors.eu.org/{TARGET}", {}),
+              "whateverorigin": (f"http://www.whateverorigin.org/get?url={ENC}", {}),
+              "micro_meta": (f"https://api.microlink.io/?url={ENC}", {}),
+          }
+          for name, (url, extra) in relays.items():
               try:
-                  r = requests.get(TR, headers=hdrs, timeout=40)
-                  show(label, r.status_code, r.text, r.headers)
+                  h = {"User-Agent": UA, **extra}
+                  r = requests.get(url, headers=h, timeout=25)
+                  summarize("relay-" + name, r.status_code, r.text)
               except Exception as e:
-                  print(f"[{label}] ERR {e}")
+                  print(f"[relay-{name}] ERR {str(e)[:160]}")
+
+          # D. Playwright with system Chrome
+          try:
+              from playwright.sync_api import sync_playwright
+              with sync_playwright() as p:
+                  browser = p.chromium.launch(channel="chrome", headless=True, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
+                  ctx = browser.new_context(
+                      user_agent=UA, locale="zh-TW", timezone_id="Asia/Taipei",
+                      viewport={"width": 1366, "height": 850},
+                      extra_http_headers={"Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"},
+                  )
+                  page = ctx.new_page()
+                  resp = page.goto(TARGET, wait_until="domcontentloaded", timeout=60000)
+                  print("[playwright-direct] immediate status", resp.status if resp else None, "title", page.title())
+                  for i in range(8):
+                      time.sleep(3)
+                      title = page.title()
+                      content = page.content()
+                      print(f"[playwright-direct] wait {3*(i+1)}s title={title!r} len={len(content)} hasLending={'lendingBalance' in content}")
+                      if "lendingBalance" in content or ("Just a moment" not in content and "moment" not in title.lower()):
+                          break
+                  print("[playwright-direct] final url", page.url, "cookies", [c["name"] for c in ctx.cookies()])
+                  body = page.content()
+                  summarize("playwright-direct-content", 200, body)
+                  # try in-page fetch (same cookies / cf clearance)
+                  res = page.evaluate("""async () => { try { const r = await fetch(arguments[0], {headers: {Accept: 'application/json'}}); const t = await r.text(); return [r.status, t.slice(0,300)]; } catch(e) { return ['ERR', String(e)]; } }""", TARGET)
+                  print("[playwright-fetch]", res)
+                  browser.close()
+          except Exception as e:
+              print("[playwright] ERR", repr(e)[:500])
           PY
