@@ -1114,10 +1114,10 @@ def build():
                     + (f'整段未低於 {C.MAINTENANCE_THRESHOLD:g}%' if off_min >= C.MAINTENANCE_THRESHOLD
                        else f'曾低於 {C.MAINTENANCE_THRESHOLD:g}%'))
     src_rows = [
-        ["加權指數日收盤", 'Yahoo Finance Chart API（<code class="inline">^TWII</code>）', end_date,
+        ["加權指數日收盤", 'Yahoo Finance Chart API（<code class="inline">^TWII</code>；不足時以證交所 <code class="inline">MI_INDEX</code> 補齊）', end_date,
          "大盤走勢、zigzag 波段、條件 A 的大盤跌幅"],
         ["大盤融資維持率、融資餘額（扣除 ETF）",
-         wantgoo_link + '（頁面後端 JSON：<code class="inline">/stock/-ETFA/margin-trading/historical-lending-balance</code>）',
+         wantgoo_link + '（頁面後端 JSON：<code class="inline">/stock/-ETFA/margin-trading/historical-lending-balance</code>；直連受阻時經代理備援）',
          margin_latest_date,
          "條件 B 與條件 A 的融資餘額；平台以扣除 ETF 計算"
          + (f'；{end_date} 當日尚未更新' if margin_latest_date != end_date else '')],

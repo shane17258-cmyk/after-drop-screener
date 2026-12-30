@@ -530,8 +530,8 @@ def main():
     add("## 附錄 B：資料來源與注意事項")
     add("")
     add(md_table(["資料", "來源", "最新日期", "用途／備註"], [
-        ["加權指數日收盤", "Yahoo Finance Chart API（^TWII）", end_date, "大盤走勢、zigzag 波段、條件 A 的大盤跌幅"],
-        ["大盤融資維持率、融資餘額（扣除 ETF）", "玩股網「扣除ETF資券進出行情」歷史資料", margin_latest_date,
+        ["加權指數日收盤", "Yahoo Finance Chart API（^TWII；不足時以證交所 MI_INDEX 補齊）", end_date, "大盤走勢、zigzag 波段、條件 A 的大盤跌幅"],
+        ["大盤融資維持率、融資餘額（扣除 ETF）", "玩股網「扣除ETF資券進出行情」歷史資料（直連受阻時經代理備援）", margin_latest_date,
          f"條件 B 與條件 A 的融資餘額；配合 ETF 除息／申贖，平台以扣除 ETF 計算" + (f"；{end_date} 當日尚未更新" if margin_latest_date != end_date else "")],
         ["全市場融資餘額（含 ETF）", "FinMind TaiwanStockTotalMarginPurchaseShortSale", end_date, "僅作對照（第 3 節「對照：含ETF融資減幅」），不參與判定"],
         ["官方全市場擔保維持率", "證交所「臺股儀表板」BFIJ3U_TREND（上市）", end_date,

@@ -11,9 +11,11 @@
   6. 上市公司基本資料與股本    證交所 OpenAPI t187ap03_L
   7. 個股當日收盤/成交值       證交所 MI_INDEX (type=ALL)，只快取用到的日期
 """
+import json
 import os
 import sys
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -78,16 +80,41 @@ def _cache_path(name):
 # ──────────────────────────────────────────────────────────────────
 # 1. 加權指數
 # ──────────────────────────────────────────────────────────────────
+COLS_TWII = ["date", "open", "high", "low", "close"]
+
+
+def _fetch_twse_taiex(date):
+    """證交所 MI_INDEX(type=IND) 的加權指數收盤；休市／尚未公佈回傳 None。"""
+    url = C.TWSE_MI_INDEX_URL.format(date=date.replace("-", ""), type="IND")
+    try:
+        j = _get_json(url, tries=3, base_sleep=1.0, timeout=40)
+    except Exception:
+        return None
+    for t in j.get("tables") or []:
+        fields = [str(f).strip() for f in (t.get("fields") or [])]
+        if "指數" not in fields or "收盤指數" not in fields:
+            continue
+        name_i = fields.index("指數")
+        close_i = fields.index("收盤指數")
+        for row in t.get("data") or []:
+            if str(row[name_i]).strip() == "發行量加權股價指數":
+                val = _num(row[close_i])
+                if np.isfinite(val) and val > 0:
+                    return round(float(val), 2)
+    return None
+
+
 def fetch_twii(start_date, end_date):
     out = _cache_path("twii_daily.csv")
-    if os.path.exists(out) and "--refresh" not in sys.argv:
-        old = pd.read_csv(out)
-        if old["date"].max() >= end_date and old["date"].min() <= start_date:
-            return old[old["date"] <= end_date].reset_index(drop=True)
+    cached = pd.read_csv(out) if os.path.exists(out) else pd.DataFrame(columns=COLS_TWII)
+    if (not cached.empty and "--refresh" not in sys.argv
+            and cached["date"].max() >= end_date and cached["date"].min() <= start_date):
+        return cached[cached["date"] <= end_date].reset_index(drop=True)
 
     p1 = int(datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
     p2 = int((datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=2)).replace(tzinfo=timezone.utc).timestamp())
     url = C.YAHOO_CHART_URL.format(ticker="%5ETWII", p1=p1, p2=p2)
+    fetched = pd.DataFrame(columns=COLS_TWII)
     j = None
     for host in ("query1", "query2"):
         try:
@@ -95,55 +122,172 @@ def fetch_twii(start_date, end_date):
             break
         except Exception:
             continue
-    if j is None:
+    if j is not None:
+        try:
+            res = j["chart"]["result"][0]
+            q = res["indicators"]["quote"][0]
+            tz = timezone(timedelta(hours=8))
+            rows = []
+            for i, ts in enumerate(res["timestamp"]):
+                d = datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d")
+                c = q["close"][i]
+                if c is None:
+                    continue
+                rows.append({
+                    "date": d,
+                    "open": q["open"][i],
+                    "high": q["high"][i],
+                    "low": q["low"][i],
+                    "close": round(float(c), 2),
+                })
+            fetched = pd.DataFrame(rows, columns=COLS_TWII).dropna(subset=["close"])
+            fetched = fetched[(fetched["date"] >= start_date) & (fetched["date"] <= end_date)]
+        except Exception as e:
+            print(f"  [TWII] Yahoo 回應解析失敗：{str(e)[:100]}")
+            fetched = pd.DataFrame(columns=COLS_TWII)
+    else:
+        print("  [TWII] Yahoo 取得失敗，改以快取＋證交所備援")
+
+    # 合併快取：Yahoo 有時只回舊資料，不可因此刪掉快取中較新的日期
+    frames = [x for x in (cached, fetched) if x is not None and not x.empty]
+    df = (pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLS_TWII))
+    if not df.empty:
+        df = (df.drop_duplicates(subset=["date"], keep="last")
+                .sort_values("date").reset_index(drop=True))
+        df = df[df["date"] <= end_date].reset_index(drop=True)
+
+    # 補齊快取最後一日之後、到 end_date 為止缺少的平日（休市日自然查無資料）
+    fallback_days = []
+    if not df.empty:
+        last_d = datetime.strptime(df["date"].max(), "%Y-%m-%d").date()
+        end_d = datetime.strptime(end_date, "%Y-%m-%d").date()
+        d = last_d + timedelta(days=1)
+        while d <= end_d:
+            if d.weekday() < 5:
+                ds = d.strftime("%Y-%m-%d")
+                close = _fetch_twse_taiex(ds)
+                if close is not None:
+                    df = pd.concat([df, pd.DataFrame([{
+                        "date": ds, "open": close, "high": close, "low": close, "close": close,
+                    }])], ignore_index=True)
+                    fallback_days.append(ds)
+                time.sleep(0.15)
+            d += timedelta(days=1)
+        df = df.sort_values("date").reset_index(drop=True)
+
+    if df.empty:
         raise RuntimeError("無法取得 ^TWII 日資料")
 
-    res = j["chart"]["result"][0]
-    q = res["indicators"]["quote"][0]
-    tz = timezone(timedelta(hours=8))
-    rows = []
-    for i, ts in enumerate(res["timestamp"]):
-        d = datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d")
-        c = q["close"][i]
-        if c is None:
-            continue
-        rows.append({
-            "date": d,
-            "open": q["open"][i],
-            "high": q["high"][i],
-            "low": q["low"][i],
-            "close": round(float(c), 2),
-        })
-    df = pd.DataFrame(rows).dropna(subset=["close"])
-    df = df[(df["date"] >= start_date) & (df["date"] <= end_date)].sort_values("date").reset_index(drop=True)
     df.to_csv(out, index=False, encoding="utf-8-sig")
-    print(f"  [TWII] {len(df)} 筆  {df.date.min()} ~ {df.date.max()}")
+    extra = f"；Yahoo {len(fetched)} 筆；證交所備援補 {len(fallback_days)} 日"
+    if fallback_days:
+        extra += f"（{', '.join(fallback_days)}）"
+    print(f"  [TWII] {len(df)} 筆  {df.date.min()} ~ {df.date.max()}{extra}")
     return df
 
 
 # ──────────────────────────────────────────────────────────────────
 # 2. 玩股網 扣除 ETF 融資餘額 / 大盤融資維持率
 # ──────────────────────────────────────────────────────────────────
+def _parse_wantgoo_margin(rows):
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("回應不是非空陣列")
+    df = pd.DataFrame(rows)
+    if not {"date", "lendingBalance", "marginRatio"}.issubset(df.columns):
+        raise RuntimeError(f"欄位不符：{list(df.columns)[:8]}")
+    df["date"] = (pd.to_datetime(df["date"], unit="ms", utc=True)
+                  .dt.tz_convert("Asia/Taipei").dt.strftime("%Y-%m-%d"))
+    df = df.rename(columns={"lendingBalance": "margin_balance_exetf",
+                            "marginRatio": "maintenance_ratio"})
+    df["margin_balance_exetf"] = pd.to_numeric(df["margin_balance_exetf"], errors="coerce")
+    df["maintenance_ratio"] = (pd.to_numeric(df["maintenance_ratio"], errors="coerce") * 100).round(2)
+    df = df.dropna(subset=["date", "margin_balance_exetf", "maintenance_ratio"])
+    df = df[["date", "margin_balance_exetf", "maintenance_ratio"]].sort_values("date")
+    df["margin_balance_exetf"] = df["margin_balance_exetf"].astype("int64")
+    df = df.drop_duplicates(subset=["date"], keep="last").reset_index(drop=True)
+    if df.empty:
+        raise RuntimeError("解析後無有效資料")
+    return df
+
+
+def _fetch_wantgoo_translate():
+    """透過 Google 翻譯代理取得玩股網 JSON（繞過對雲端機房 IP 的 Cloudflare 阻擋）。"""
+    p = urllib.parse.urlsplit(C.WANTGOO_MARGIN_URL)
+    host = p.netloc.replace(".", "-") + ".translate.goog"
+    q = p.query + ("&" if p.query else "") + "_x_tr_sl=zh-TW&_x_tr_tl=en&_x_tr_hl=en"
+    url = urllib.parse.urlunsplit((p.scheme, host, p.path, q, ""))
+    last = None
+    for i in range(3):
+        try:
+            r = SESSION.get(url, timeout=60, headers={"Accept": "application/json,text/plain,*/*"})
+            if r.status_code == 200:
+                return r.json()
+            last = f"HTTP {r.status_code}"
+        except Exception as e:
+            last = str(e)[:120]
+        time.sleep(1.0 + i)
+    raise RuntimeError(f"Google 翻譯代理失敗（{last}）")
+
+
+def _fetch_wantgoo_jina():
+    """r.jina.ai 備援；目標被 Cloudflare 擋時 data.httpStatus 會是 403。"""
+    url = "https://r.jina.ai/" + C.WANTGOO_MARGIN_URL
+    last = None
+    for i in range(2):
+        try:
+            r = SESSION.get(url, timeout=90, headers={
+                "Accept": "application/json", "X-No-Cache": "true"})
+            if r.status_code == 200:
+                payload = r.json()
+                data = payload.get("data") or {}
+                status = data.get("httpStatus")
+                if status and int(status) >= 400:
+                    raise RuntimeError(f"目標回應 HTTP {status}")
+                content = data.get("content")
+                if isinstance(content, str):
+                    a, b = content.find("["), content.rfind("]")
+                    if a >= 0 and b > a:
+                        content = content[a:b + 1]
+                    return json.loads(content)
+                raise RuntimeError("回應缺少 content")
+            last = f"HTTP {r.status_code}"
+        except Exception as e:
+            last = str(e)[:120]
+        time.sleep(1.0 + i)
+    raise RuntimeError(f"r.jina.ai 備援失敗（{last}）")
+
+
 def fetch_margin_exetf():
     out = _cache_path("margin_exetf.csv")
+    cached = pd.read_csv(out) if os.path.exists(out) else None
+    df = None
+    errs = []
     try:
-        j = _get_json(C.WANTGOO_MARGIN_URL, tries=6, base_sleep=1.0)
-        df = pd.DataFrame(j)
-        if not {"date", "lendingBalance", "marginRatio"}.issubset(df.columns):
-            raise RuntimeError(f"欄位不符：{list(df.columns)}")
-        df["date"] = (pd.to_datetime(df["date"], unit="ms", utc=True)
-                      .dt.tz_convert("Asia/Taipei").dt.strftime("%Y-%m-%d"))
-        df = df.rename(columns={"lendingBalance": "margin_balance_exetf",
-                                "marginRatio": "maintenance_ratio"})
-        df["maintenance_ratio"] = (df["maintenance_ratio"] * 100).round(2)  # 1.19527 -> 119.53 (%)
-        df = df[["date", "margin_balance_exetf", "maintenance_ratio"]].sort_values("date")
-        df.to_csv(out, index=False, encoding="utf-8-sig")
+        df = _parse_wantgoo_margin(
+            _get_json(C.WANTGOO_MARGIN_URL, tries=2, base_sleep=0.5, timeout=20))
+        print("  [玩股網 -ETFA] 直連成功")
     except Exception as e:
-        print(f"  [玩股網 -ETFA] 取得失敗：{e}")
-        if not os.path.exists(out):
-            raise
+        errs.append(f"直連：{str(e)[:100]}")
+        for label, fn in (("Google 翻譯代理", _fetch_wantgoo_translate),
+                          ("r.jina.ai 代理", _fetch_wantgoo_jina)):
+            try:
+                df = _parse_wantgoo_margin(fn())
+                print(f"  [玩股網 -ETFA] 直連不可用，改用{label}備援")
+                break
+            except Exception as e2:
+                errs.append(f"{label}：{str(e2)[:100]}")
+    if df is not None:
+        if cached is not None and not cached.empty:
+            df = (pd.concat([cached, df], ignore_index=True)
+                    .drop_duplicates(subset=["date"], keep="last")
+                    .sort_values("date").reset_index(drop=True))
+        df.to_csv(out, index=False, encoding="utf-8-sig")
+    else:
+        print(f"  [玩股網 -ETFA] 取得失敗：{'；'.join(errs)}")
+        if cached is None:
+            raise RuntimeError("無法取得玩股網 -ETFA 資料，且無快取")
         print("  [玩股網 -ETFA] 改用既有快取資料")
-        df = pd.read_csv(out)
+        df = cached
     print(f"  [玩股網 -ETFA] {len(df)} 筆  {df.date.min()} ~ {df.date.max()}；"
           f"最新維持率 {df.iloc[-1]['maintenance_ratio']:.2f}%")
     return df

@@ -3,7 +3,7 @@
 在大盤下跌過程中，當 **融資餘額減少幅度 > 大盤跌幅**（去槓桿比指數跌得更兇）且 **大盤融資維持率 < 140%**（接近斷頭／追繳壓力區）時，
 找出下跌「尾段」仍 **逆勢抗跌或上漲** 的類股，並列出各類股的 **龍頭指標股**（市值前 3 大，★ 標示成交值最大者）。
 
-範本測試區間：**2026-10-01 ～ 2026-12-21**，結果見 [`output/report.md`](output/report.md)（文字報告）與 [`output/index.html`](output/index.html)（單一檔案互動網頁，可直接用瀏覽器開啟）。
+測試區間：**2026-10-01 ～ 最新交易日**（每日由雲端自動更新；目前資料至 2026-12-30），結果見 [`output/report.md`](output/report.md)（文字報告）與 [`output/index.html`](output/index.html)（單一檔案互動網頁，可直接用瀏覽器開啟）。
 
 - 線上瀏覽：**https://shane17258-cmyk.github.io/after-drop-screener/**
 - 原始碼：https://github.com/shane17258-cmyk/after-drop-screener
@@ -80,8 +80,9 @@ cb-dashboard/
 ├─ screen.py           類股篩選、龍頭指標股
 ├─ report.py           讀取 output/*.csv 產生 report.md
 ├─ webpage.py          讀取 output/*.csv 產生單一檔案互動網頁 index.html
-├─ update_and_push.py  排程更新：run_all.py → 同步 docs/ → commit → push（GitHub Pages）
+├─ update_and_push.py  更新並發佈：run_all.py → 同步 docs/ → commit → push（GitHub Pages）
 ├─ serve.py            本機靜態伺服器：提供 output/ 的 http:// 網址
+├─ .github/workflows/update.yml  GitHub Actions 每日雲端排程（週一至週五 08:30、18:30 台北時間）
 ├─ .gitignore
 ├─ web/
 │  ├─ style.css               網頁樣式（由 webpage.py 內嵌）
@@ -120,26 +121,27 @@ cb-dashboard/
   - GitHub Pages 來源：`main` 分支的 `/docs` 目錄（含 `.nojekyll`）；push 後 GitHub 會自動重建。
   - `docs/` 由 `update_and_push.py` 從 `output/` 同步（`index.html`、`report.md`、各 CSV），網頁內的報告／CSV 下載連結在線上可直接使用。
 - **原始碼**：https://github.com/shane17258-cmyk/after-drop-screener
-- **每天自動更新**：OpenCode 自動化排程在 **週一至週五 08:30 與 18:30（台北時間）** 執行 `python update_and_push.py`：先跑 `run_all.py`（抓最新資料 → 重算 → 產生報告與網頁），再同步 `docs/`、commit、push 到 GitHub；08:30 場可補抓前一晚才更新的玩股網融資資料，18:30 場抓當日盤後資料。
-- 排程需要本機開機且 OpenCode 桌面應用程式在執行中；關機／休眠期間不會執行，下次可手動執行 `python update_and_push.py` 補更新並推送（只更新本機、不推送可用 `--no-push`）。
-- 若之後想改成 **GitHub Actions 雲端排程**（不依賴本機）：這台電腦的 GitHub 憑證只有 `repo` 權限、沒有 `workflow` 權限，無法代為新增 workflow 檔；需改用有 `workflow` 權限的 PAT，或到 GitHub 網頁手動新增 workflow，內容為 `pip install -r requirements.txt`、`python run_all.py`，再將 `output/` 以 `actions/upload-pages-artifact` + `actions/deploy-pages` 發佈（Pages Source 改為 GitHub Actions）。
+- **每天自動更新（免開機）**：由 GitHub Actions workflow [`.github/workflows/update.yml`](.github/workflows/update.yml) 在 **週一至週五 08:30 與 18:30（台北時間；UTC cron `30 0`／`30 10`）** 雲端執行 `python update_and_push.py`：先跑 `run_all.py`（抓最新資料 → 重算 → 產生報告與網頁），再同步 `docs/`、commit、push 到 GitHub，Pages 隨後自動重建。**電腦關機或 OpenCode 未開啟都不影響**。
+  - GitHub Actions 的 `schedule` 為共享佇列、非保證準點，實際啟動可能延遲數小時，但每個平日仍會執行兩次；需要立即更新時，可在 GitHub repo 的 **Actions → 每日更新（雲端）→ Run workflow** 手動觸發（`workflow_dispatch`）。
+  - 雲端抓取失敗時會自動退回：加權指數 Yahoo 缺最新日時，以證交所 `MI_INDEX (type=IND)` 的發行量加權股價指數補齊，且與 `data/twii_daily.csv` 快取合併、不刪除較新的快取日期；玩股網直連被 Cloudflare 阻擋時，自動改用 Google 翻譯代理或 `r.jina.ai` 取得同一份 -ETFA 歷史 JSON，最後才退回既有快取。
+- 本機仍可手動執行 `python update_and_push.py` 立即更新並推送（只更新本機、不推送可用 `--no-push`；只同步 `docs/` 可用 `--sync-only`）。
 - **本機預覽**：`python serve.py` 會在 `http://127.0.0.1:8765/` 提供 `output/`（只綁定本機、唯讀、`Cache-Control: no-store`）。重新產生 `index.html` 後，瀏覽器重新整理即可看到新版；按 `Ctrl+C` 停止。
 
 ## 資料來源
 
 | 資料 | 來源 | 備註 |
 | --- | --- | --- |
-| 加權指數日收盤 | Yahoo Finance Chart API（`^TWII`） | 波段切分、大盤跌幅 |
-| 大盤融資維持率、融資餘額（扣除 ETF） | 玩股網 `https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex`（頁面後端 JSON：`/stock/-ETFA/margin-trading/historical-lending-balance`） | 條件 A、B 的依據；當日數值通常盤後才更新 |
+| 加權指數日收盤 | Yahoo Finance Chart API（`^TWII`）；不足時以證交所 `MI_INDEX?type=IND` 補齊 | 波段切分、大盤跌幅；快取合併，不會被較舊的 Yahoo 回應覆蓋 |
+| 大盤融資維持率、融資餘額（扣除 ETF） | 玩股網 `https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex`（頁面後端 JSON：`/stock/-ETFA/margin-trading/historical-lending-balance`；雲端直連受阻時經 Google 翻譯代理／`r.jina.ai` 備援） | 條件 A、B 的依據；當日數值通常盤後才更新 |
 | 全市場融資餘額（含 ETF） | FinMind `TaiwanStockTotalMarginPurchaseShortSale` | 僅對照 |
 | 官方全市場擔保維持率 | 證交所「臺股儀表板」`BFIJ3U_TREND`（上市） | 僅對照；與玩股網扣除 ETF 版本差異大 |
 | 33 類股指數 | 證交所 `MI_INDEX?type=IND` | 類股篩選 |
 | 個股收盤價、成交值 | 證交所 `MI_INDEX?type=ALL` | 龍頭股（只抓用到的日期） |
 | 產業別、已發行股數 | 證交所 OpenAPI `t187ap03_L` | 個股↔類股對應、市值 |
 
-> 證交所端點偶爾回 HTTP 428，程式內建遞增等待重試；類股指數與個股行情依日期快取，中斷後重跑只補缺漏。
+> 證交所端點偶爾回 HTTP 428，程式內建遞增等待重試；類股指數與個股行情依日期快取，中斷後重跑只補缺漏。所有資料抓取失敗時都優先保留 `data/` 既有快取，避免雲端一次失敗就清空歷史。
 
-## 2026-10-01 ～ 2026-12-21 範本測試結果（預設參數）
+## 2026-10-01 ～ 2026-12-30 最新結果（預設參數）
 
 - 下跌波段 3 個：E1 10/06→11/06（-20.31%）、E2 11/11→11/20（-18.58%）、E3 12/03→12/15（-14.13%，低點暫定）。
 - **E1 未觸發**：尾段 11/02～11/06，維持率在 11/05（134.86%）、11/06（129.68%）已 <140%，但融資減幅（-13.42%、-20.07%）均未大於大盤跌幅（-16.55%、-20.31%），條件 A 不成立。
