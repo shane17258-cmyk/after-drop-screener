@@ -210,6 +210,29 @@ def _parse_wantgoo_margin(rows):
     return df
 
 
+def _fetch_wantgoo_yandex():
+    """透過 Yandex 網頁翻譯代理取得玩股網 JSON（繞過對雲端機房 IP 的 Cloudflare 阻擋）。
+    代理端（Yandex 伺服器）代為連線玩股網；重試時加時間戳避開代理端快取。"""
+    last = None
+    for i in range(3):
+        target = C.WANTGOO_MARGIN_URL
+        if i > 0:
+            sep = "&" if "?" in target else "?"
+            target = f"{target}{sep}_cb={int(time.time())}"
+        url = ("https://translate.yandex.com/translate?url="
+               + urllib.parse.quote(target, safe="") + "&lang=en")
+        try:
+            r = SESSION.get(url, timeout=75,
+                            headers={"Accept": "application/json,text/plain,*/*"})
+            if r.status_code == 200:
+                return r.json()
+            last = f"HTTP {r.status_code}"
+        except Exception as e:
+            last = str(e)[:120]
+        time.sleep(1.0 + i)
+    raise RuntimeError(f"Yandex 翻譯代理失敗（{last}）")
+
+
 def _fetch_wantgoo_translate():
     """透過 Google 翻譯代理取得玩股網 JSON（繞過對雲端機房 IP 的 Cloudflare 阻擋）。"""
     p = urllib.parse.urlsplit(C.WANTGOO_MARGIN_URL)
@@ -268,7 +291,8 @@ def fetch_margin_exetf():
         print("  [玩股網 -ETFA] 直連成功")
     except Exception as e:
         errs.append(f"直連：{str(e)[:100]}")
-        for label, fn in (("Google 翻譯代理", _fetch_wantgoo_translate),
+        for label, fn in (("Yandex 翻譯代理", _fetch_wantgoo_yandex),
+                          ("Google 翻譯代理", _fetch_wantgoo_translate),
                           ("r.jina.ai 代理", _fetch_wantgoo_jina)):
             try:
                 df = _parse_wantgoo_margin(fn())
