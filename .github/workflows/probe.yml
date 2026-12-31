@@ -14,99 +14,102 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Test advanced access routes from GitHub runner
+      - name: Test playwright challenge wait
         run: |
-          pip install -q requests curl_cffi playwright
-          which google-chrome || which google-chrome-stable || which chromium || which chromium-browser || true
-          google-chrome --version || google-chrome-stable --version || true
-          python - <<'PY'
+          pip install -q playwright
+          which google-chrome && google-chrome --version
+          which xvfb-run || (sudo apt-get update -qq && sudo apt-get install -y -qq xvfb)
+          cat > /tmp/probe_wg.py <<'PY'
           # -*- coding: utf-8 -*-
-          import sys, json, time, requests, urllib.parse
-          sys.stdout.reconfigure(encoding="utf-8")
-          TARGET = "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance"
-          PAGE = "https://www.wantgoo.com/stock/margin-trading/exclude-etf/taiex"
-          TR = "https://www-wantgoo-com.translate.goog/stock/-ETFA/margin-trading/historical-lending-balance?_x_tr_sl=zh-TW&_x_tr_tl=en&_x_tr_hl=en"
-          UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+          import sys, json, time
+          from playwright.sync_api import sync_playwright
 
-          def summarize(label, status, body):
-              valid = ""
+          sys.stdout.reconfigure(encoding="utf-8")
+          MODE = sys.argv[1]
+          START = sys.argv[2]
+          TARGET = "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance"
+          UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+          STEALTH = """
+          Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+          window.chrome = window.chrome || {runtime: {}};
+          Object.defineProperty(navigator, 'languages', {get: () => ['zh-TW','zh','en-US','en']});
+          Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3,4,5]});
+          """
+
+          def valid_info(body):
               try:
                   j = json.loads(body)
                   if isinstance(j, list) and j and "lendingBalance" in j[0]:
-                      valid = f" VALID n={len(j)} first={j[0].get('date')} bal={j[0].get('lendingBalance')} ratio={j[0].get('marginRatio')}"
+                      return f"VALID n={len(j)} first={j[0].get('date')} bal={j[0].get('lendingBalance')} ratio={j[0].get('marginRatio')}"
               except Exception:
                   pass
-              print(f"[{label}] status={status} len={len(body)}{valid} body={body[:160]!r}")
+              return ""
 
-          # A. translate.goog with curl_cffi browser impersonation
-          try:
-              from curl_cffi import requests as creq
-              for imp in ["chrome", "chrome124", "safari17_0"]:
+          def wait_challenge(page, label, secs):
+              last_sig = None
+              for i in range(secs // 2):
+                  time.sleep(2)
                   try:
-                      r = creq.get(TR, impersonate=imp, timeout=40)
-                      summarize(f"translate-cffi-{imp}", r.status_code, r.text)
-                  except Exception as e:
-                      print(f"[translate-cffi-{imp}] ERR {str(e)[:200]}")
-          except Exception as e:
-              print("[curl_cffi] ERR", e)
-
-          # B. translate.google.com page
-          try:
-              gu = "https://translate.google.com/translate?sl=zh-TW&tl=en&u=" + urllib.parse.quote(TARGET, safe="")
-              r = requests.get(gu, headers={"User-Agent": UA}, timeout=40)
-              summarize("translate-google-page", r.status_code, r.text)
-              r = creq.get(gu, impersonate="chrome", timeout=40)
-              summarize("translate-google-page-cffi", r.status_code, r.text)
-          except Exception as e:
-              print("[translate-google-page] ERR", str(e)[:200])
-
-          # C. public relay services from Actions
-          ENC = urllib.parse.quote(TARGET, safe="")
-          relays = {
-              "corsfix": (f"https://proxy.corsfix.com/?{TARGET}", {"Origin": "https://example.com"}),
-              "allorigins_raw": (f"https://api.allorigins.win/raw?url={ENC}", {}),
-              "allorigins_get": (f"https://api.allorigins.win/get?url={ENC}", {}),
-              "codetabs": (f"https://api.codetabs.com/v1/proxy/?quest={ENC}", {}),
-              "corsproxy_org": (f"https://corsproxy.org/?{ENC}", {}),
-              "cors_eu_org": (f"https://cors.eu.org/{TARGET}", {}),
-              "whateverorigin": (f"http://www.whateverorigin.org/get?url={ENC}", {}),
-              "micro_meta": (f"https://api.microlink.io/?url={ENC}", {}),
-          }
-          for name, (url, extra) in relays.items():
-              try:
-                  h = {"User-Agent": UA, **extra}
-                  r = requests.get(url, headers=h, timeout=25)
-                  summarize("relay-" + name, r.status_code, r.text)
-              except Exception as e:
-                  print(f"[relay-{name}] ERR {str(e)[:160]}")
-
-          # D. Playwright with system Chrome
-          try:
-              from playwright.sync_api import sync_playwright
-              with sync_playwright() as p:
-                  browser = p.chromium.launch(channel="chrome", headless=True, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
-                  ctx = browser.new_context(
-                      user_agent=UA, locale="zh-TW", timezone_id="Asia/Taipei",
-                      viewport={"width": 1366, "height": 850},
-                      extra_http_headers={"Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"},
-                  )
-                  page = ctx.new_page()
-                  resp = page.goto(TARGET, wait_until="domcontentloaded", timeout=60000)
-                  print("[playwright-direct] immediate status", resp.status if resp else None, "title", page.title())
-                  for i in range(8):
-                      time.sleep(3)
                       title = page.title()
                       content = page.content()
-                      print(f"[playwright-direct] wait {3*(i+1)}s title={title!r} len={len(content)} hasLending={'lendingBalance' in content}")
-                      if "lendingBalance" in content or ("Just a moment" not in content and "moment" not in title.lower()):
-                          break
-                  print("[playwright-direct] final url", page.url, "cookies", [c["name"] for c in ctx.cookies()])
-                  body = page.content()
-                  summarize("playwright-direct-content", 200, body)
-                  # try in-page fetch (same cookies / cf clearance)
-                  res = page.evaluate("""async () => { try { const r = await fetch(arguments[0], {headers: {Accept: 'application/json'}}); const t = await r.text(); return [r.status, t.slice(0,300)]; } catch(e) { return ['ERR', String(e)]; } }""", TARGET)
-                  print("[playwright-fetch]", res)
-                  browser.close()
-          except Exception as e:
-              print("[playwright] ERR", repr(e)[:500])
+                      url = page.url
+                  except Exception as e:
+                      print(f"[{label}] loop err {e}", flush=True)
+                      continue
+                  ok = "lendingBalance" in content
+                  sig = (title, len(content), url)
+                  if sig != last_sig or i % 5 == 0 or ok:
+                      print(f"[{label}] t={2*(i+1)}s title={title!r} len={len(content)} url={url[:100]} hasLending={ok} valid={valid_info(content)[:120]}", flush=True)
+                      last_sig = sig
+                  if ok:
+                      return content
+              return page.content()
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(
+                  channel="chrome",
+                  headless=(MODE == "headless"),
+                  args=[
+                      "--disable-blink-features=AutomationControlled",
+                      "--no-sandbox",
+                      "--disable-dev-shm-usage",
+                      "--window-size=1366,900",
+                  ],
+              )
+              ctx = browser.new_context(
+                  user_agent=UA,
+                  locale="zh-TW",
+                  timezone_id="Asia/Taipei",
+                  viewport={"width": 1366, "height": 900},
+                  extra_http_headers={"Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"},
+              )
+              ctx.add_init_script(STEALTH)
+              page = ctx.new_page()
+              seen = []
+              page.on("response", lambda r: seen.append((r.status, r.url[:140])) if ("wantgoo" in r.url or "challenge" in r.url) else None)
+              label = f"{MODE}:{START.split('//')[1].split('/')[0]}"
+              resp = page.goto(START, wait_until="domcontentloaded", timeout=60000)
+              print(f"[{label}] goto status={resp.status if resp else None} title={page.title()!r}", flush=True)
+              body = wait_challenge(page, label, 44)
+              if "lendingBalance" not in body and START != TARGET:
+                  resp = page.goto(TARGET, wait_until="domcontentloaded", timeout=60000)
+                  print(f"[{label}] goto-target status={resp.status if resp else None} title={page.title()!r}", flush=True)
+                  body = wait_challenge(page, label + ":target", 30)
+              print(f"[{label}] cookies={[c['name'] for c in ctx.cookies()]}", flush=True)
+              print(f"[{label}] responses={seen[-15:]}", flush=True)
+              vi = valid_info(body)
+              if vi:
+                  print(f"[{label}] RESULT {vi}", flush=True)
+              try:
+                  res = page.evaluate(
+                      """async (u) => { try { const r = await fetch(u, {headers: {Accept: 'application/json'}, credentials: 'include'}); const t = await r.text(); return [r.status, t.slice(0, 400)]; } catch(e) { return ['ERR', String(e)]; } }""",
+                      TARGET,
+                  )
+                  print(f"[{label}] inpage-fetch status={res[0]} valid={valid_info(res[1] if len(res) > 1 else '')} body={str(res[1])[:220]!r}", flush=True)
+              except Exception as e:
+                  print(f"[{label}] eval ERR {str(e)[:200]}", flush=True)
+              browser.close()
           PY
+          python /tmp/probe_wg.py headless "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance" || true
+          xvfb-run -a python /tmp/probe_wg.py headed "https://www.wantgoo.com/stock/-ETFA/margin-trading/historical-lending-balance" || true
+          xvfb-run -a python /tmp/probe_wg.py headed-home "https://www.wantgoo.com/" || true
